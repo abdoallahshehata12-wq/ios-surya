@@ -43,7 +43,7 @@
  	if (__atomic_exchange_n(&rh_lock, 1, __ATOMIC_ACQUIRE)) {
 --- /dev/null
 +++ b/bsd/dev/sweet_touch_nvt.c
-@@ -0,0 +1,884 @@
+@@ -0,0 +1,908 @@
 +/*
 + * SURYA (POCO X3 NFC) touch: Novatek NT36672C TDDI over SPI, GENI SE0.
 + *
@@ -740,16 +740,36 @@
 +}
 +
 +/* One 65-byte point frame at offset 0 of the event buffer page. */
++static unsigned nvt_dump, nvt_chunk, nvt_gate;
++static bool nvt_last_low;
 +static int
 +nvt_poll_points(void)
 +{
 +	uint8_t d[NVT_POINT_LEN];
 +	int x[NVT_MAX_FINGERS] = {0}, y[NVT_MAX_FINGERS] = {0};
 +	uint32_t mask = 0;
-+	int err = nvt_read(0x00, d, NVT_POINT_LEN);
++const unsigned plen = NVT_POINT_LEN;
++int err = 0;
++if (nvt_chunk && nvt_chunk < plen) {
++	for (unsigned off = 0; off < plen && !err; off += nvt_chunk) {
++		unsigned n = plen - off < nvt_chunk ? plen - off : nvt_chunk;
++		err = nvt_read((uint8_t)off, d + off, n);
++	}
++} else {
++	err = nvt_read(0x00, d, NVT_POINT_LEN);
++}
 +	if (err) {
 +		return err;
 +	}
++if (nvt_dump) {
++	static uint8_t last[NVT_POINT_LEN];
++	static unsigned seq, shown;
++	if (shown < 400 && (memcmp(last, d, sizeof(last)) != 0 || (seq++ % 400u) == 0)) {
++		shown++;
++		memcpy(last, d, sizeof(last));
++			printf("SWEET NVT: raw low=%d %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n", (int)nvt_last_low, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16], d[17], d[18], d[19], d[20], d[21], d[22], d[23]);
++	}
++}
 +	bool handshake = true, wdt = true;
 +	for (unsigned i = 0; i < 6; ++i) {
 +		if (d[i] != 0x77) {
@@ -867,7 +887,8 @@
 +	unsigned errors = 0, ticks = 0, idle = 0;
 +	while (!st.dead) {
 +		bool low = irq_low();
-+		if (low || st.active || (++ticks % 50u) == 0) {
++		nvt_last_low = low;
++		if (low || (!nvt_gate && (st.active || (++ticks % 50u) == 0))) {
 +			int e = nvt_poll_points();
 +			if (e == EAGAIN || e == ESTALE) {
 +				if ((errors++ % 50u) == 0) {
@@ -917,6 +938,9 @@
 +	}
 +	st.div = 3;
 +	(void)PE_parse_boot_argn("sweetnvtdiv", &st.div, sizeof(st.div));
++(void)PE_parse_boot_argn("sweetnvtdump", &nvt_dump, sizeof(nvt_dump));
++(void)PE_parse_boot_argn("sweetnvtchunk", &nvt_chunk, sizeof(nvt_chunk));
++(void)PE_parse_boot_argn("sweetnvtgate", &nvt_gate, sizeof(nvt_gate));
 +	if (st.div < 3 || st.div > 4095) {
 +		st.div = 3;
 +	}
