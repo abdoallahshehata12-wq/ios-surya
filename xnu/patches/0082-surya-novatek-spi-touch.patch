@@ -43,7 +43,7 @@
  	if (__atomic_exchange_n(&rh_lock, 1, __ATOMIC_ACQUIRE)) {
 --- /dev/null
 +++ b/bsd/dev/sweet_touch_nvt.c
-@@ -0,0 +1,908 @@
+@@ -0,0 +1,959 @@
 +/*
 + * SURYA (POCO X3 NFC) touch: Novatek NT36672C TDDI over SPI, GENI SE0.
 + *
@@ -741,6 +741,22 @@
 +
 +/* One 65-byte point frame at offset 0 of the event buffer page. */
 +static unsigned nvt_dump, nvt_chunk, nvt_gate;
++static unsigned nvt_dumpmax = 400, nvt_skip = 0, nvt_filt = 1, nvt_probe = 0, nvt_wait_run = 0;
++static unsigned nvt_junk, nvt_probe_n, nvt_probe_shown;
++
++static bool
++nvt_is_junk(const uint8_t *d)
++{
++	if (d[0] != 0 || d[1] != 0xff) {
++		return false;
++	}
++	for (unsigned k = 3; k < 24; ++k) {
++		if (d[k] != d[2]) {
++			return false;
++		}
++	}
++	return true;
++}
 +static bool nvt_last_low;
 +static int
 +nvt_poll_points(void)
@@ -764,7 +780,7 @@
 +if (nvt_dump) {
 +	static uint8_t last[NVT_POINT_LEN];
 +	static unsigned seq, shown;
-+	if (shown < 400 && (memcmp(last, d, sizeof(last)) != 0 || (seq++ % 400u) == 0)) {
++	if (shown < nvt_dumpmax && (!nvt_skip || !nvt_is_junk(d)) && (memcmp(last, d, sizeof(last)) != 0 || (seq++ % 400u) == 0)) {
 +		shown++;
 +		memcpy(last, d, sizeof(last));
 +			printf("SWEET NVT: raw low=%d %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n", (int)nvt_last_low, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16], d[17], d[18], d[19], d[20], d[21], d[22], d[23]);
@@ -782,6 +798,11 @@
 +	if (handshake || wdt) {
 +		return handshake ? EAGAIN : ESTALE; /* firmware wants recovery */
 +	}
++if (nvt_filt && nvt_is_junk(d)) {
++	nvt_junk++;
++	nvt_report(0, x, y);
++	return 0;
++}
 +	for (unsigned i = 0; i < NVT_MAX_FINGERS; ++i) {
 +		const uint8_t *p = d + 6 * i;
 +		unsigned id = p[0] >> 3, status = p[0] & 7u;
@@ -883,6 +904,20 @@
 +	if (nvt_set_page(MM_EVENT_BUF)) {
 +		goto out;
 +	}
++if (nvt_wait_run) {
++	uint8_t rs = 0;
++	for (unsigned w = 0; w < 100; ++w) {
++		int e = nvt_read_addr(MM_EVENT_BUF | EV_RESET_COMPLETE, &rs, 1);
++		if (w % 10 == 0 || (!e && rs >= 0xaa)) {
++			printf("SWEET NVT: wait-run %u err=%d reset state=%#x\n", w, e, rs);
++		}
++		if (!e && rs >= 0xaa) {
++			break;
++		}
++		nvt_wait(100);
++	}
++	(void)nvt_set_page(MM_EVENT_BUF);
++}
 +	printf("SWEET NVT: NT36672C ready, %ux%u, polling irq gpio9\n", NVT_PANEL_W, NVT_PANEL_H);
 +	unsigned errors = 0, ticks = 0, idle = 0;
 +	while (!st.dead) {
@@ -915,6 +950,17 @@
 +		} else if (++idle == 500) {
 +			idle = 0;
 +		}
++if (nvt_probe && nvt_probe_shown < 80 && (nvt_probe_n++ % nvt_probe) == 0) {
++	uint8_t fi[17] = {0}, rs[1] = {0}, p0[8] = {0};
++	int e1 = nvt_read_addr(MM_EVENT_BUF | EV_FWINFO, fi, 17);
++	int e2 = nvt_read_addr(MM_EVENT_BUF | EV_RESET_COMPLETE, rs, 1);
++	int e3 = nvt_read_addr(MM_EVENT_BUF, p0, 8);
++	(void)nvt_set_page(MM_EVENT_BUF);
++	nvt_probe_shown++;
++	printf("SWEET NVT: probe low=%d err=%d/%d/%d fwinfo=%02x %02x %02x %02x %02x %02x rst=%02x p0=%02x %02x %02x %02x %02x %02x %02x %02x junk=%u\n",
++		(int)nvt_last_low, e1, e2, e3, fi[0], fi[1], fi[2], fi[3], fi[4], fi[5], rs[0],
++		p0[0], p0[1], p0[2], p0[3], p0[4], p0[5], p0[6], p0[7], nvt_junk);
++}
 +		nvt_wait(st.active || low ? 5 : 10);
 +	}
 +	nvt_report(0, st.x, st.y);
@@ -941,6 +987,11 @@
 +(void)PE_parse_boot_argn("sweetnvtdump", &nvt_dump, sizeof(nvt_dump));
 +(void)PE_parse_boot_argn("sweetnvtchunk", &nvt_chunk, sizeof(nvt_chunk));
 +(void)PE_parse_boot_argn("sweetnvtgate", &nvt_gate, sizeof(nvt_gate));
++(void)PE_parse_boot_argn("sweetnvtmax", &nvt_dumpmax, sizeof(nvt_dumpmax));
++(void)PE_parse_boot_argn("sweetnvtskip", &nvt_skip, sizeof(nvt_skip));
++(void)PE_parse_boot_argn("sweetnvtfilt", &nvt_filt, sizeof(nvt_filt));
++(void)PE_parse_boot_argn("sweetnvtprobe", &nvt_probe, sizeof(nvt_probe));
++(void)PE_parse_boot_argn("sweetnvtwait", &nvt_wait_run, sizeof(nvt_wait_run));
 +	if (st.div < 3 || st.div > 4095) {
 +		st.div = 3;
 +	}

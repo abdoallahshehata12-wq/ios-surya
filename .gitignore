@@ -8,3 +8,9 @@ shim/out/
 xnu/out/
 xnu/out-*/
 __pycache__/
+ios16-root.img
+ios16-root.simg
+*.ipsw*
+logs/
+backup/
+research/
