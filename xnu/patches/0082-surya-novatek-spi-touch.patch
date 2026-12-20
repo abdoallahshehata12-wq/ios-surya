@@ -43,7 +43,7 @@
  	if (__atomic_exchange_n(&rh_lock, 1, __ATOMIC_ACQUIRE)) {
 --- /dev/null
 +++ b/bsd/dev/sweet_touch_nvt.c
-@@ -0,0 +1,959 @@
+@@ -0,0 +1,967 @@
 +/*
 + * SURYA (POCO X3 NFC) touch: Novatek NT36672C TDDI over SPI, GENI SE0.
 + *
@@ -95,6 +95,7 @@
 +#define NVT_MAX_FINGERS  10u
 +#define NVT_PANEL_W      1080u
 +#define NVT_PANEL_H      2400u
++static unsigned nvt_gap;
 +
 +/* GENI common */
 +#define SE_STATUS       0x040u
@@ -447,6 +448,9 @@
 +	if (len > NVT_TRANSFER_LEN) {
 +		return EINVAL;
 +	}
++	if (nvt_gap) {
++		delay(nvt_gap);
++	}
 +	st.tx[0] = NVT_WRITE_MASK(addr7);
 +	memcpy(st.tx + 1, data, len);
 +	return spi_xfer(st.tx, NULL, len + 1);
@@ -460,6 +464,9 @@
 +		return EINVAL;
 +	}
 +	memset(st.tx, 0, len + 2);
++	if (nvt_gap) {
++		delay(nvt_gap);
++	}
 +	st.tx[0] = NVT_READ_MASK(addr7);
 +	int err = spi_xfer(st.tx, st.rx, len + 2);
 +	if (!err) {
@@ -992,6 +999,7 @@
 +(void)PE_parse_boot_argn("sweetnvtfilt", &nvt_filt, sizeof(nvt_filt));
 +(void)PE_parse_boot_argn("sweetnvtprobe", &nvt_probe, sizeof(nvt_probe));
 +(void)PE_parse_boot_argn("sweetnvtwait", &nvt_wait_run, sizeof(nvt_wait_run));
++(void)PE_parse_boot_argn("sweetnvtgap", &nvt_gap, sizeof(nvt_gap));
 +	if (st.div < 3 || st.div > 4095) {
 +		st.div = 3;
 +	}
