@@ -43,7 +43,7 @@
  	if (__atomic_exchange_n(&rh_lock, 1, __ATOMIC_ACQUIRE)) {
 --- /dev/null
 +++ b/bsd/dev/sweet_touch_nvt.c
-@@ -0,0 +1,967 @@
+@@ -0,0 +1,987 @@
 +/*
 + * SURYA (POCO X3 NFC) touch: Novatek NT36672C TDDI over SPI, GENI SE0.
 + *
@@ -96,6 +96,8 @@
 +#define NVT_PANEL_W      1080u
 +#define NVT_PANEL_H      2400u
 +static unsigned nvt_gap;
++static unsigned nvt_irqmode, nvt_irq_edges, nvt_rdfast;
++static bool nvt_irq_prev, nvt_rdfast_en;
 +
 +/* GENI common */
 +#define SE_STATUS       0x040u
@@ -907,6 +909,11 @@
 +	if (!nvt_parse_fw() || nvt_download_fw()) {
 +		goto out;
 +	}
++	if (nvt_rdfast_en) {
++		int e = nvt_write_addr(0x3f310u, (uint8_t)nvt_rdfast);
++		printf("SWEET NVT: spi-rd-fast write 0x3f310 <- %#x err=%d\n", nvt_rdfast, e);
++		nvt_wait(20);
++	}
 +	(void)nvt_fw_info();
 +	if (nvt_set_page(MM_EVENT_BUF)) {
 +		goto out;
@@ -929,6 +936,15 @@
 +	unsigned errors = 0, ticks = 0, idle = 0;
 +	while (!st.dead) {
 +		bool low = irq_low();
++		if (low != nvt_irq_prev) {
++			nvt_irq_prev = low;
++			if (++nvt_irq_edges <= 60) {
++				printf("SWEET NVT: irq now %s (edge %u)\n", low ? "LOW" : "HIGH", nvt_irq_edges);
++			}
++		}
++		if (nvt_irqmode == 1) {
++			low = !low;
++		}
 +		nvt_last_low = low;
 +		if (low || (!nvt_gate && (st.active || (++ticks % 50u) == 0))) {
 +			int e = nvt_poll_points();
@@ -1000,6 +1016,10 @@
 +(void)PE_parse_boot_argn("sweetnvtprobe", &nvt_probe, sizeof(nvt_probe));
 +(void)PE_parse_boot_argn("sweetnvtwait", &nvt_wait_run, sizeof(nvt_wait_run));
 +(void)PE_parse_boot_argn("sweetnvtgap", &nvt_gap, sizeof(nvt_gap));
++(void)PE_parse_boot_argn("sweetnvtirqmode", &nvt_irqmode, sizeof(nvt_irqmode));
++if (PE_parse_boot_argn("sweetnvtrdfast", &nvt_rdfast, sizeof(nvt_rdfast))) {
++	nvt_rdfast_en = true;
++}
 +	if (st.div < 3 || st.div > 4095) {
 +		st.div = 3;
 +	}
